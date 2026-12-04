@@ -1,0 +1,32 @@
+// ------------------------------------------------------------------
+// Users a report-only block policy would stop
+// One row per affected user: sign-ins, how many would be blocked and succeeded today, days, countries and IPs. Impact shows whether the user loses access completely or only some of the time.
+// Runs in: Microsoft Defender XDR advanced hunting
+// Author:  Seán O'Farrell
+// Website: https://cloud-secure.ai/
+// ------------------------------------------------------------------
+// Set these for your tenant
+let TargetAppId   = "00000000-0000-0000-0000-000000000000";         // enterprise application (client) ID
+let IncludePolicy = "Contoso-App-Approved-Locations";               // exact display name of the include policy
+let BlockPolicy   = "Contoso-App-Block-Outside-Approved-Locations"; // exact display name of the block policy
+let StartTime     = ago(14d);                                        // or datetime() of when both policies moved to report-only
+let AppSignIns = EntraIdSignInEvents
+| where Timestamp > StartTime
+| where ApplicationId == TargetAppId
+| extend CAP = parse_json(ConditionalAccessPolicies)
+| mv-apply p = CAP on (
+    summarize IncludeResult = take_anyif(tostring(p.result), tostring(p.displayName) == IncludePolicy),
+              BlockResult   = take_anyif(tostring(p.result), tostring(p.displayName) == BlockPolicy)
+  );
+AppSignIns
+| summarize SignIns    = count(),
+            WouldBlock = countif(BlockResult == "reportOnlyFailure"),
+            Succeeded  = countif(BlockResult == "reportOnlyFailure" and ErrorCode == 0),
+            Days       = dcountif(bin(Timestamp, 1d), BlockResult == "reportOnlyFailure"),
+            Countries  = make_set_if(Country, BlockResult == "reportOnlyFailure"),
+            IPs        = make_set_if(IPAddress, BlockResult == "reportOnlyFailure", 20)
+    by AccountUpn
+| where WouldBlock > 0
+| extend Impact = iff(WouldBlock >= SignIns - 1, "Loses access", "Partial")
+| order by WouldBlock desc
+// Succeeded = sign-ins that work today and would stop at go-live, not failed attempts
