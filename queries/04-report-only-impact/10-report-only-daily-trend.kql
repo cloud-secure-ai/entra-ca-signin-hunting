@@ -1,0 +1,28 @@
+// ------------------------------------------------------------------
+// Daily trend for an include policy and a block policy in report-only
+// Sign-ins per day, with the sign-ins and users the block policy would stop and the MFA prompts the include policy would add.
+// Runs in: Microsoft Defender XDR advanced hunting
+// Author:  Seán O'Farrell
+// Website: https://cloud-secure.ai/
+// ------------------------------------------------------------------
+// Set these for your tenant
+let TargetAppId   = "00000000-0000-0000-0000-000000000000";         // enterprise application (client) ID
+let IncludePolicy = "Contoso-App-Approved-Locations";               // exact display name of the include policy
+let BlockPolicy   = "Contoso-App-Block-Outside-Approved-Locations"; // exact display name of the block policy
+let StartTime     = ago(14d);                                        // or datetime() of when both policies moved to report-only
+let AppSignIns = EntraIdSignInEvents
+| where Timestamp > StartTime
+| where ApplicationId == TargetAppId
+| extend CAP = parse_json(ConditionalAccessPolicies)
+| mv-apply p = CAP on (
+    summarize IncludeResult = take_anyif(tostring(p.result), tostring(p.displayName) == IncludePolicy),
+              BlockResult   = take_anyif(tostring(p.result), tostring(p.displayName) == BlockPolicy)
+  );
+AppSignIns
+| summarize SignIns      = count(),
+            Users        = dcount(AccountUpn),
+            WouldBlock   = countif(BlockResult == "reportOnlyFailure"),
+            UsersBlocked = dcountif(AccountUpn, BlockResult == "reportOnlyFailure"),
+            MfaPrompts   = countif(IncludeResult == "reportOnlyInterrupted")
+    by Day = bin(Timestamp, 1d)
+| order by Day asc

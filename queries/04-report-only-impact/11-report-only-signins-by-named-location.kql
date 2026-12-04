@@ -1,0 +1,30 @@
+// ------------------------------------------------------------------
+// Sign-ins by country and matched named location
+// Shows which approved named location each sign-in came through, and where the sign-ins the block policy would stop come from.
+// Runs in: Microsoft Defender XDR advanced hunting
+// Author:  Seán O'Farrell
+// Website: https://cloud-secure.ai/
+// ------------------------------------------------------------------
+// Set these for your tenant
+let TargetAppId   = "00000000-0000-0000-0000-000000000000";         // enterprise application (client) ID
+let IncludePolicy = "Contoso-App-Approved-Locations";               // exact display name of the include policy
+let BlockPolicy   = "Contoso-App-Block-Outside-Approved-Locations"; // exact display name of the block policy
+let StartTime     = ago(14d);                                        // or datetime() of when both policies moved to report-only
+let ApprovedLocations = dynamic(["Contoso Head Office", "Contoso Partner Proxies"]);  // named location display names, spelt exactly as in the tenant
+let AppSignIns = EntraIdSignInEvents
+| where Timestamp > StartTime
+| where ApplicationId == TargetAppId
+| extend CAP = parse_json(ConditionalAccessPolicies)
+| mv-apply p = CAP on (
+    summarize IncludeResult = take_anyif(tostring(p.result), tostring(p.displayName) == IncludePolicy),
+              BlockResult   = take_anyif(tostring(p.result), tostring(p.displayName) == BlockPolicy)
+  );
+AppSignIns
+| extend Approved = ApprovedLocations
+| mv-apply loc = Approved to typeof(string) on (
+    where NetworkLocationDetails contains loc
+    | summarize Location = take_any(loc)
+  )
+| extend Location = iff(isempty(Location), "No named location", Location)
+| summarize SignIns = count(), Users = dcount(AccountUpn) by Country, Location, BlockResult
+| order by SignIns desc

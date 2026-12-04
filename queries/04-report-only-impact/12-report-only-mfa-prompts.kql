@@ -1,0 +1,24 @@
+// ------------------------------------------------------------------
+// MFA prompts an include policy would add
+// Sign-ins the include policy would interrupt for MFA, by error code and country. Error 50074 means another policy already required MFA, so the prompt is not new.
+// Runs in: Microsoft Defender XDR advanced hunting
+// Author:  Seán O'Farrell
+// Website: https://cloud-secure.ai/
+// ------------------------------------------------------------------
+// Set these for your tenant
+let TargetAppId   = "00000000-0000-0000-0000-000000000000";         // enterprise application (client) ID
+let IncludePolicy = "Contoso-App-Approved-Locations";               // exact display name of the include policy
+let BlockPolicy   = "Contoso-App-Block-Outside-Approved-Locations"; // exact display name of the block policy
+let StartTime     = ago(14d);                                        // or datetime() of when both policies moved to report-only
+let AppSignIns = EntraIdSignInEvents
+| where Timestamp > StartTime
+| where ApplicationId == TargetAppId
+| extend CAP = parse_json(ConditionalAccessPolicies)
+| mv-apply p = CAP on (
+    summarize IncludeResult = take_anyif(tostring(p.result), tostring(p.displayName) == IncludePolicy),
+              BlockResult   = take_anyif(tostring(p.result), tostring(p.displayName) == BlockPolicy)
+  );
+AppSignIns
+| where IncludeResult == "reportOnlyInterrupted"
+| summarize SignIns = count(), Users = dcount(AccountUpn) by ErrorCode, Country
+| order by SignIns desc
